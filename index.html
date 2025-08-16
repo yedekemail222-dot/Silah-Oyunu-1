@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Mobil Yatay Joystick + Silah Sistemi + Sonsuz Dünya</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
+<style>
+    body { margin:0; overflow:hidden; background:#729A1B; touch-action:none; }
+    canvas { display:block; }
+
+    .joystick, .weapon-buttons, .hud, .reload-btn {
+        position:absolute; z-index:10; user-select:none;
+    }
+    #leftJoy { bottom:10%; left:5%; }
+    #rightJoy { bottom:10%; right:5%; }
+
+    .weapon-buttons { top:2%; right:2%; display:flex; gap:10px; }
+    .weapon-buttons button{
+        width:50px;height:50px;font-size:18px;border-radius:10px;border:none;
+        background:#814303;color:#fff;border:2px solid #AA9900;
+    }
+    .weapon-buttons button.active{ outline:3px solid #fff; }
+
+    .reload-btn{
+        bottom:22%;
+        right:8%; /* sağ joystick ile çakışmayı önledik */
+        width:60px;height:60px;border-radius:50%;
+        display:flex;align-items:center;justify-content:center;
+        background:#333;color:#fff;font-weight:700;border:2px solid #aaa;
+    }
+
+    .hud{
+        left:2%; top:2%;
+        font-family:system-ui, sans-serif; color:#fff;
+        text-shadow:0 2px 3px rgba(0,0,0,.4);
+    }
+    .hud .line{ font-size:18px; margin:4px 0; }
+</style>
+</head>
+<body>
+
+<canvas id="oyun"></canvas>
+
+<!-- Joystick alanları -->
+<div id="leftJoy" class="joystick"></div>
+<div id="rightJoy" class="joystick"></div>
+
+<!-- Silah seçim tuşları -->
+<div class="weapon-buttons" id="weaponButtons">
+  <button data-w="0" class="active">1</button>
+  <button data-w="1">2</button>
+  <button data-w="2">3</button>
+  <button data-w="3">4</button>
+</div>
+
+<!-- Yeniden doldurma -->
+<button class="reload-btn" id="reloadBtn">R</button>
+
+<!-- HUD -->
+<div class="hud" id="hud">
+  <div class="line" id="ammoHud">Mermi: 30 / 100</div>
+  <div class="line" id="scoreHud">Skor: 0</div>
+</div>
+
+<script src="nipplejs.min.js"></script>
+<script>
+// Sesler
+const sounds = {
+  shoot: new Audio("assets/shoot.mp3"),
+  reload: new Audio("assets/reload.mp3"),
+  enemyDie: new Audio("assets/enemy_die.mp3")
+};
+/* === Canvas === */
+const canvas = document.getElementById("oyun");
+const ctx = canvas.getContext("2d");
+function resize(){ canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+resize(); window.addEventListener("resize", resize);
+
+/* === Görseller === */
+const playerImg = new Image(); playerImg.src = "assets/player.png";
+const enemyImg = new Image(); enemyImg.src = "assets/enemy.png";
+const ammoBoxImg = new Image(); ammoBoxImg.src = "assets/ammoBox.png";
+const bulletImg = new Image(); bulletImg.src = "assets/bullet.png";
+
+/* === Oyuncu === */
+const player = { x:0, y:0, w:64, h:64, speed:3 };
+
+/* === Joystick yön vektörleri === */
+let moveDir = { x:0, y:0 };
+let aimDir  = { x:1, y:0 };
+let firing = false;
+
+/* === Silahlar & Mermi Sistemi === */
+const weapons = [
+  { name:"W1", src:"assets/silah1.png", targetLength:80, pivotX:17, pivotY:null, img:new Image(), magSize:30, mag:30, reserve:100, fireRate:8, bulletSpeed:9, dmg:1 },
+  { name:"W2", src:"assets/silah2.png", targetLength:80, pivotX:17, pivotY:null, img:new Image(), magSize:30, mag:30, reserve:100, fireRate:5, bulletSpeed:11, dmg:1 },
+  { name:"W3", src:"assets/silah3.png", targetLength:80, pivotX:17, pivotY:null, img:new Image(), magSize:30, mag:30, reserve:100, fireRate:5, bulletSpeed:8,  dmg:2 },
+  { name:"W4", src:"assets/silah4.png", targetLength:90, pivotX:17, pivotY:null, img:new Image(), magSize:30, mag:30, reserve:100, fireRate:5, bulletSpeed:13, dmg:3 }
+];
+weapons.forEach(w=>{
+  w.img.src = w.src;
+  w.img.onload = ()=>{ if(w.pivotY==null) w.pivotY = w.img.height/2; w.scale = w.targetLength / w.img.width; };
+});
+let currentWeapon = 0;
+let lastShotTime = 0;
+
+function setWeapon(index){
+  currentWeapon = index;
+  document.querySelectorAll("#weaponButtons button").forEach((b,i)=>{
+    b.classList.toggle("active", i===index);
+  });
+  updateHUD();
+}
+document.getElementById("weaponButtons").addEventListener("click",(e)=>{
+  const btn = e.target.closest("button[data-w]");
+  if(!btn) return;
+  setWeapon(parseInt(btn.dataset.w,10));
+});
+
+/* === Yeniden Doldurma === */
+let reloading = false; // bunu scriptin üst kısmına ekle (global)
+
+function reload(){
+  if(reloading) return; // zaten reload oluyorsa tekrar başlatma
+  const w = weapons[currentWeapon];
+  if(w.mag === w.magSize) return;
+  if(w.reserve <= 0) return;
+
+  reloading = true;
+  const reloadTime = 1000; // ms cinsinden, örn 1 saniye
+  setTimeout(()=>{
+    const needed = w.magSize - w.mag;
+    const take = Math.min(needed, w.reserve);
+    w.mag += take;
+    w.reserve -= take;
+    updateHUD();
+    sounds.reload.currentTime = 0;
+    sounds.reload.play();
+    reloading = false;
+  }, reloadTime);
+}
+
+document.getElementById("reloadBtn").addEventListener("click", reload);
+
+/* === HUD === */
+const ammoHud  = document.getElementById("ammoHud");
+const scoreHud = document.getElementById("scoreHud");
+let score = 0;
+function updateHUD(){
+  const w = weapons[currentWeapon];
+  ammoHud.textContent = `Mermi: ${w.mag} / ${w.reserve}`;
+  scoreHud.textContent = `Skor: ${score}`;
+}
+
+/* === Joystickler === */
+nipplejs.create({ zone: document.getElementById("leftJoy"), mode:"static", position:{ left:"75px", bottom:"75px" }, color:"black" })
+.on("move",(evt,data)=>{
+  const rad = data.angle ? data.angle.radian : 0;
+  const dist = data.distance ? Math.min(data.distance, 50) : 0;
+  moveDir.x = Math.cos(rad) * (dist/50);
+  moveDir.y = -Math.sin(rad) * (dist/50);
+})
+.on("end",()=>{ moveDir.x=0; moveDir.y=0; });
+
+nipplejs.create({ zone: document.getElementById("rightJoy"), mode:"static", position:{ right:"100px", bottom:"75px" }, color:"whitesmoke" })
+.on("move",(evt,data)=>{
+  if(!data || !data.angle) return;
+  const rad = data.angle.radian;
+  aimDir.x = Math.cos(rad);
+  aimDir.y = -Math.sin(rad);
+  firing = true;
+})
+.on("end",()=>{ aimDir.x=1; aimDir.y=0; firing=false; });
+
+/* === Sonsuz dünya === */
+const chunkSize = 500, drawRange = 2;
+const chunks = new Map();
+const elementTypes = [
+  { type:"flower", src:"assets/flower1.png" },
+  { type:"flower", src:"assets/flower2.png" },
+  { type:"flower", src:"assets/flower3.png" },
+  { type:"flower", src:"assets/flower4.png" },
+  { type:"rock",   src:"assets/rock4.png" }
+];
+elementTypes.forEach(e=>{ e.img = new Image(); e.img.src = e.src; });
+
+function getChunkKey(cx,cy){ return `${cx},${cy}`; }
+function randomSeed(seed){ var x=Math.sin(seed)*10000; return x-Math.floor(x); }
+
+function generateChunk(cx,cy){
+  const elements=[];
+  const baseSeed = cx*1000+cy;
+  const count = 100 + Math.floor(randomSeed(baseSeed)*80);
+  for(let i=0;i<count;i++){
+    const typeObj = elementTypes[Math.floor(randomSeed(baseSeed+i)*elementTypes.length)];
+    elements.push({ x: cx*chunkSize + randomSeed(baseSeed+i+1)*chunkSize, y: cy*chunkSize + randomSeed(baseSeed+i+2)*chunkSize, img: typeObj.img, size: 20 + randomSeed(baseSeed+i+3)*10 });
+  }
+  return elements;
+}
+
+function drawElements(){
+  const playerChunkX = Math.floor(player.x/chunkSize);
+  const playerChunkY = Math.floor(player.y/chunkSize);
+  const visibleKeys = new Set();
+
+  for(let dx=-drawRange; dx<=drawRange; dx++){
+    for(let dy=-drawRange; dy<=drawRange; dy++){
+      const key = getChunkKey(playerChunkX+dx, playerChunkY+dy);
+      visibleKeys.add(key);
+      if(!chunks.has(key)) chunks.set(key, generateChunk(playerChunkX+dx, playerChunkY+dy));
+
+      chunks.get(key).forEach(e=>{
+        const screenX = e.x - player.x + canvas.width/2;
+        const screenY = e.y - player.y + canvas.height/2;
+        if(screenX>=-60 && screenX<=canvas.width+60 && screenY>=-60 && screenY<=canvas.height+60){
+          if(e.img.complete && e.img.naturalWidth) ctx.drawImage(e.img, screenX-e.size/2, screenY-e.size/2, e.size, e.size);
+        }
+      });
+    }
+  }
+  for(let key of Array.from(chunks.keys())) if(!visibleKeys.has(key)) chunks.delete(key);
+}
+
+/* === Düşmanlar === */
+const enemies = []; const enemySize = 56; const enemyBaseHP = 3; const enemySpeed = 1.6; const maxEnemies = 10;
+function spawnEnemyAroundPlayer(){
+  const margin = Math.max(canvas.width, canvas.height) * 0.6;
+  const ang = Math.random()*Math.PI*2;
+  const dist = margin + 60 + Math.random()*200;
+  enemies.push({ x: player.x + Math.cos(ang)*dist, y: player.y + Math.sin(ang)*dist, w: enemySize, h: enemySize, speed: enemySpeed, hp: enemyBaseHP });
+}
+function maintainEnemies(){ if(enemies.length < maxEnemies){ for(let i=enemies.length;i<maxEnemies;i++) spawnEnemyAroundPlayer(); } }
+function updateEnemies(){ for(const e of enemies){ const dx = player.x - e.x; const dy = player.y - e.y; const len = Math.hypot(dx,dy)||1; e.x += (dx/len)*e.speed; e.y += (dy/len)*e.speed; } }
+function drawEnemies(){ for(const e of enemies){ const sx = e.x - player.x + canvas.width/2; const sy = e.y - player.y + canvas.height/2; if(enemyImg.complete && enemyImg.naturalWidth){ ctx.drawImage(enemyImg, sx - e.w/2, sy - e.h/2, e.w, e.h); }else{ ctx.fillStyle="#7b0000"; ctx.fillRect(sx - e.w/2, sy - e.h/2, e.w, e.h); } } }
+
+/* === Mermi & Ateş === */
+const bullets = []; const bulletLife = 1200; const bulletRadius = 6;
+function tryShoot(time){
+  const w = weapons[currentWeapon];
+  const delay = 1000 / w.fireRate;
+  if(time - lastShotTime < delay) return;
+  if(w.mag <= 0){ if(w.reserve > 0) reload(); return; }
+
+  lastShotTime = time; w.mag -= 1;
+
+  const len = Math.hypot(aimDir.x, aimDir.y)||1;
+  const dirx = aimDir.x/len, diry = aimDir.y/len;
+  const muzzleOffset = w.targetLength;
+  const startX = player.x + dirx * muzzleOffset - 10;
+  const startY = player.y + diry * muzzleOffset - 20;
+
+  bullets.push({ x:startX, y:startY, vx: dirx*w.bulletSpeed, vy: diry*w.bulletSpeed, spawnedAt: time, damage: w.dmg,  img: bulletImg });
+    sounds.shoot.currentTime = 0;
+    sounds.shoot.play();
+
+  updateHUD();
+}
+
+function updateBullets(dt, now){ for(const b of bullets){ b.x+=b.vx; b.y+=b.vy; } for(let i=bullets.length-1;i>=0;i--){ if(now - bullets[i].spawnedAt > bulletLife) bullets.splice(i,1); } }
+
+/* === Çarpışmalar === */
+function rectCircleCollide(rx,ry,rw,rh, cx,cy,cr){ const nearestX=Math.max(rx,Math.min(cx,rx+rw)); const nearestY=Math.max(ry,Math.min(cy,ry+rh)); const dx=cx-nearestX; const dy=cy-nearestY; return (dx*dx+dy*dy)<=cr*cr; }
+
+/* === Loot === */
+const ammoBoxes = []; const ammoBoxSize = 40; const ammoDropChance=0.20; const ammoDropAmount=30;
+function maybeDropAmmoBox(ex,ey){ if(Math.random()<ammoDropChance){ ammoBoxes.push({x:ex,y:ey,size:ammoBoxSize}); } }
+function drawAmmoBoxes(){ for(const box of ammoBoxes){ const sx = box.x - player.x + canvas.width/2; const sy = box.y - player.y + canvas.height/2; if(ammoBoxImg.complete && ammoBoxImg.naturalWidth){ ctx.drawImage(ammoBoxImg, sx - box.size/2, sy - box.size/2, box.size, box.size); }else{ ctx.fillStyle="#ffcc00"; ctx.fillRect(sx - box.size/2, sy - box.size/2, box.size, box.size); } } }
+function updateAmmoPickup(){ const pickRadius=(player.w+player.h)/4; for(let i=ammoBoxes.length-1;i>=0;i--){ const box=ammoBoxes[i]; const dx=box.x-player.x; const dy=box.y-player.y; if((dx*dx+dy*dy)<=pickRadius*pickRadius){ weapons[currentWeapon].reserve+=ammoDropAmount; ammoBoxes.splice(i,1); updateHUD(); } } }
+
+/* === Oyuncu çizimi === */
+function drawPlayer(){ const sx=canvas.width/2, sy=canvas.height/2; if(playerImg.complete && playerImg.naturalWidth){ ctx.drawImage(playerImg, sx - player.w/2, sy - player.h/2, player.w, player.h); } else { ctx.fillStyle="cyan"; ctx.fillRect(sx - player.w/2, sy - player.h/2, player.w, player.h); } }
+
+/* === Silah çizimi === */
+function drawWeapon(){ const w = weapons[currentWeapon]; let angle=Math.atan2(aimDir.y,aimDir.x);
+  ctx.save(); ctx.translate(canvas.width/2 + player.w/2, canvas.height/2); if(aimDir.x<0){ ctx.scale(1,-1); angle=-angle; } ctx.rotate(angle);
+  if(w.img.complete && w.img.naturalWidth){ ctx.drawImage(w.img, -w.pivotX*w.scale, -w.pivotY*w.scale, w.img.width*w.scale, w.img.height*w.scale); } else { ctx.fillStyle="#fff"; ctx.fillRect(0,-3,w.targetLength,6); } ctx.restore();
+}
+
+/* === Mermi çizimi === */
+function drawBullets() {
+  const bulletSize = 16; // istediğin piksel boyutu
+  for (const b of bullets) {
+    const sx = b.x - player.x + canvas.width / 2;
+    const sy = b.y - player.y + canvas.height / 2;
+    if (b.img.complete && b.img.naturalWidth) {
+      ctx.drawImage(b.img, sx - bulletSize / 2, sy - bulletSize / 2, bulletSize, bulletSize);
+    } else {
+      ctx.fillStyle = "#222";
+      ctx.beginPath();
+      ctx.arc(sx, sy, bulletRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+/* === Mermi-düşman çarpışma === */
+function handleBulletEnemyHits(){ for(let i=bullets.length-1;i>=0;i--){ const b=bullets[i]; let hit=false; for(let j=enemies.length-1;j>=0;j--){ const e=enemies[j]; const rx=e.x-e.w/2, ry=e.y-e.h/2; if(rectCircleCollide(rx,ry,e.w,e.h,b.x,b.y,bulletRadius)){ e.hp-=weapons[currentWeapon].dmg;
+hit=true; if(e.hp<=0){ const ex=e.x, ey=e.y; enemies.splice(j,1); score+=1; updateHUD(); maybeDropAmmoBox(ex,ey); }
+sounds.enemyDie.currentTime = 0;
+sounds.enemyDie.play();
+break; } } if(hit) bullets.splice(i,1); } }
+
+/* === Oyuncu güncelleme === */
+function updatePlayer(){ player.x+=moveDir.x*player.speed; player.y+=moveDir.y*player.speed; }
+
+/* === Oyun Döngüsü === */
+let prevTime = performance.now(); updateHUD();
+function gameLoop(now){
+  const dt=now-prevTime; prevTime=now;
+  if(firing) tryShoot(now);
+  updatePlayer(); maintainEnemies(); updateEnemies(); updateBullets(dt,now);
+  handleBulletEnemyHits(); updateAmmoPickup();
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  drawElements(); drawAmmoBoxes(); drawEnemies(); drawPlayer(); drawWeapon(); drawBullets();
+  requestAnimationFrame(gameLoop);
+}
+requestAnimationFrame(gameLoop);
+
+/* === Tam ekran === */
+let lastTap=0;
+canvas.addEventListener("dblclick",()=>{ if(!document.fullscreenElement) document.documentElement.requestFullscreen(); else document.exitFullscreen(); });
+canvas.addEventListener("touchstart",e=>{ const t=Date.now(), d=t-lastTap; if(d<300 && d>0){ if(!document.fullscreenElement) document.documentElement.requestFullscreen(); else document.exitFullscreen(); } lastTap=t; });
+</script>
+</body>
+</html>
